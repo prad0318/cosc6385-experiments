@@ -1,0 +1,9 @@
+$ cd ~/meltdown && make && ./test ; ./kaslr
+make -C libkdump ... (libkdump built, all demos compiled)
+Expect: Go ahead with the real exploit if you dare
+   Got: G( E'ead <itA  he <eal exploit if you  are
+[!] Program requires root privileges (or read access to /proc/<pid>/pagemap)!
+
+Interpretation: ./test returned a corrupted string instead of a clean read, and
+./kaslr needs root. The CPU reports RDCL_NO ("Meltdown: Not affected"), so the
+attack cannot read kernel memory. Meltdown does not work on this machine.

@@ -1,0 +1,13 @@
+Model name:            Intel(R) Core(TM) Ultra 9 275HX
+CPU family:            6   Model: 198 (0xc6)   Stepping: 2
+Codename:              Arrow Lake (Lion Cove + Skymont)
+CPU(s):                24   Thread(s) per core: 1
+L3 cache:              36 MiB
+Virtualization:        VT-x   Hypervisor: Microsoft (WSL2 guest)
+Kernel:                6.18.58.1-microsoft-standard-WSL2
+Key vulnerability lines (from lscpu):
+  Meltdown:   Not affected
+  Spectre v1: Mitigation; usercopy/swapgs barriers and __user pointer sanitization
+  Spectre v2: Mitigation; Enhanced / Automatic IBRS; IBPB conditional; BHI BHI_DIS_S
+  Retbleed:   Mitigation; Enhanced IBRS
+  Spec store bypass: Mitigation; disabled via prctl
