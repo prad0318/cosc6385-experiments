@@ -1,0 +1,164 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Comparing GPUs and TPUs on Google Colab</title>
+<style>
+@page { size: Letter; margin: 0.9in 0.85in; }
+body { font-family: "Times New Roman", "DejaVu Serif", serif; font-size: 11pt; line-height: 1.38; color: #111; }
+h1 { font-size: 17pt; text-align: center; margin: 0 0 2px; }
+.sub { text-align: center; font-size: 10.5pt; margin-bottom: 16px; }
+h2 { font-size: 13pt; margin: 18px 0 6px; border-bottom: 1px solid #999; padding-bottom: 2px; }
+h3 { font-size: 11.5pt; margin: 12px 0 4px; }
+p { margin: 5px 0; text-align: justify; }
+table { border-collapse: collapse; margin: 6px auto 10px; font-size: 9.6pt; break-inside: avoid; }
+td, th { border: 1px solid #888; padding: 2px 7px; text-align: right; }
+th { background: #eee; text-align: center; }
+td.l { text-align: left; }
+.cap { text-align: center; font-size: 9.5pt; font-style: italic; margin: 0 0 10px; }
+img { display: block; margin: 6px auto 2px; }
+code { font-family: "DejaVu Sans Mono", monospace; font-size: 9pt; }
+ol, ul { margin: 4px 0; padding-left: 22px; } li { margin: 2px 0; }
+.q { font-weight: bold; }
+.fig { break-inside: avoid; }
+</style></head><body>
+
+<h1>Experiment: Comparing GPUs and TPUs on Google Colab</h1>
+<div class="sub">Pradham Mummaleti, COSC6385 Advanced Computer Architecture, Fall 2026</div>
+
+<h2>1. Environment</h2>
+<p>All runs used Google Colab (Pro account) on the Colab runtime image <code>release-colab-external-images_20261203-060057_RC00</code>, Python 3.13. The two required accelerators were used: the NVIDIA T4 GPU and the single-chip TPU v5e-1. No optional accelerator was run.</p>
+<table>
+<tr><th>Run</th><th>Accelerator</th><th><code>jax.devices()</code></th><th>JAX</th><th>Flax / Optax</th><th>Keras / KerasHub</th><th>Run id</th></tr>
+<tr><td class="l">Parts 1-2</td><td class="l">Tesla T4</td><td class="l"><code>[CudaDevice(id=0)]</code></td><td>0.11.1</td><td>0.12.12 / 0.2.9</td><td>not used</td><td class="l">Tesla_T4_20261205_230913</td></tr>
+<tr><td class="l">Parts 1-2</td><td class="l">TPU v5 lite (v5e-1)</td><td class="l"><code>[TpuDevice(id=0, process_index=0, coords=(0,0,0), core_on_chip=0)]</code></td><td>0.11.2</td><td>0.12.12 / 0.2.9</td><td>not used</td><td class="l">TPU_v5_lite_20261205_225714</td></tr>
+<tr><td class="l">Part 3</td><td class="l">TPU v5 lite (v5e-1)</td><td class="l"><code>[TpuDevice(id=0, ...)]</code></td><td>0.11.2</td><td>n/a</td><td>3.16.0 / 0.34.0</td><td class="l">TPU_v5_lite_20261205_235824</td></tr>
+<tr><td class="l">Part 3</td><td class="l">Tesla T4 (High-RAM)</td><td class="l"><code>[CudaDevice(id=0)]</code></td><td>0.11.1</td><td>n/a</td><td>3.16.0 / 0.34.0</td><td class="l">Tesla_T4_20261206_002033</td></tr>
+</table>
+<p class="cap">Table 1. Software environment per run, as printed by the first cell of each notebook. <code>jax.device_count()</code> was 1 on both, as expected for Colab's single-chip TPUs. The TPU device string was printed in a short follow-up session on the same runtime type, used for the precision check in Table 2b.</p>
+<p>Peak figures used for "% of peak": the T4 is rated at 8.1 TFLOPS fp32 and 65 TFLOPS fp16 mixed precision with 320 GB/s of GDDR6 bandwidth [11]; the v5e chip is rated at 197 TFLOPS bf16 with 16 GB of HBM2 at 819 GB/s [12]. Because the T4 has no native bf16, its bf16 mode is compared against the 65 TFLOPS tensor-core figure, which overstates what the T4 can do in bf16. On the TPU, all three modes run on the MXU, so all are compared against 197.</p>
+
+<h2>2. Method</h2>
+<p><b>Part 1 (matmul).</b> For n in {1024, 2048, 4096, 8192} and each mode (fp32-highest, fp32-default, bf16), the jitted <code>jnp.matmul</code> was called once to trace and compile (recorded as <code>first_call_s</code>), once more as a warm-up, then timed 10 times. Each call is wrapped in <code>jax.block_until_ready()</code>, because JAX dispatches asynchronously: on the TPU, the demo cell measured 0.211 ms for a 4096 matmul without the barrier (dispatch only) and 1.022 ms with it (the real work). The reported time is the median of the 10 runs (the standard deviation is also stored), and TFLOPS = 2n<sup>3</sup> / median time. The median is used rather than the mean, so a single slow outlier (for example a garbage collection or a host hiccup) does not move the result.</p>
+<p><b>Part 2 (CNN).</b> A three-block CNN (conv 32/64/128 with 3x3 kernels, max-pool, dense 256, dense 10) in Flax NNX was trained with Adam (lr 1e-3) for 5 epochs on CIFAR-10 (50,000 training and 10,000 test images) for each combination of dtype (fp32, bf16 compute with fp32 master weights) and batch size (128, 512). The first step is timed separately as compile time, epoch 0 is dropped, and the epoch time is the median of epochs 1-4. Images/s = (steps x batch) / epoch time. The whole dataset is placed on the accelerator once and each batch is gathered inside the jitted step, so the measurement isolates the accelerator from Colab's CPU input pipeline (discussed in Section 5).</p>
+<p><b>Part 3 (Gemma LoRA).</b> Google's "Fine-tune Gemma in Keras using LoRA" tutorial [8] was followed with its settings: <code>Gemma3CausalLM</code> preset <code>gemma3_instruct_1b</code>, Keras 3 on the JAX backend, the first 1,000 context-free examples of Databricks Dolly 15k, LoRA rank 4 (652,288 trainable of 1.0 B parameters), sequence length 256, AdamW (lr 5e-5, weight decay 0.01, bias and scale excluded), 1 epoch, batch size 1, and a Top-K sampler (k = 5, seed 2) with max_length 256 for generation. A Keras callback recorded every step time. Since there is only one epoch, the epoch time includes XLA compilation, so the median step time (steps 2-1000) x 1000 is also reported as the steady-state epoch time. Peak memory is <code>peak_bytes_in_use</code> from <code>jax.devices()[0].memory_stats()</code>.</p>
+<p><b>Changes from the defaults.</b></p>
+<ul>
+<li>Benchmark notebook: Flax was upgraded with <code>pip install -U --no-deps flax</code>; the CIFAR-10 loader was replaced with a direct download of the official archive, plus an assertion that stops the run if it falls back to synthetic data; cells were added to print <code>jax.devices()</code> and to compare the numerical error of the three matmul modes (run as a separate short cell on each device).</li>
+<li>Gemma notebook: Kaggle credentials were read from a single <code>KAGGLE_API_TOKEN</code> secret, <code>DISABLE_COLAB_CACHE=true</code> was set, Keras and KerasHub were pinned to 3.16.0 / 0.34.0 on both devices (the TPU image already had these), TensorFlow was hidden from the GPU, and <code>XLA_PYTHON_CLIENT_MEM_FRACTION</code> was set to 0.90 instead of the tutorial's 1.00 (this variable only affects GPUs). A third prompt was added for the before/after comparison. Training settings were not changed, and the same notebook was used on both devices. Memory did not run out on either device (peak 6.4 GB of 16 GB), so the sequence length (256) and batch size (1) were not reduced.</li>
+<li>The T4 Gemma run used Colab's High-RAM T4 runtime (51 GB of system RAM).</li>
+</ul>
+
+<h2>3. Problems encountered and how they were fixed</h2>
+<ol>
+<li><b>Flax and JAX out of step.</b> On a fresh runtime, <code>from flax import nnx</code> failed with <code>ImportError: cannot import name 'mutable_array' from 'jax._src.core'</code>: the preinstalled Flax called a JAX internal that the preinstalled JAX had renamed. Upgrading JAX is not allowed on a TPU runtime, so only Flax was upgraded, with <code>!pip install -q -U --no-deps flax</code> (to 0.12.12), followed by a session restart. <code>--no-deps</code> keeps pip from touching JAX or libtpu. This happened on both runtimes. The first time, the install cell hung inside Colab's post-install package scan and had to be interrupted (KeyboardInterrupt); rerunning it completed normally.</li>
+<li><b>Silent fallback to synthetic data.</b> The first TPU run printed <code>CIFAR-10 unavailable, using synthetic data: ModuleNotFoundError No module named 'tensorflow'</code>. The starter loader uses <code>keras.datasets.cifar10</code>, which needs TensorFlow, and the TPU image does not include it. The notebook kept going on random data, which showed up as 10% test accuracy (chance level) in every configuration. Those rows were discarded. The loader was rewritten to download and unpack the CIFAR-10 python archive directly, with an assertion that the source is "cifar10", and the TPU CNN part was rerun.</li>
+<li><b>Cost column empty.</b> <code>CU_PER_HOUR</code> has to be entered by hand, and Colab's Resources panel on this account showed RAM, GPU RAM and disk usage but no compute-unit rate. No official rate was found for the TPU either. Cost is therefore reported with a third-party measured T4 rate (1.19 CU/h [14]) and, for the TPU, as a function of its unknown rate, with the break-even rate in Section 5, rather than with a made-up number.</li>
+<li><b>Gemma download returned 403.</b> <code>KaggleApiHTTPError: 403 ... You don't have permission to access resource at URL: https://kaggle.com/models/keras/gemma3/keras/gemma3_instruct_1b/3</code>. Authentication worked (the token was accepted), but the Gemma 3 license had not been accepted on the Keras variant's model page. Accepting it on kaggle.com/models/keras/gemma3 with the same account fixed it.</li>
+<li><b>T4 session crash after loading the model.</b> On the standard T4 runtime, the session died right after <code>from_preset</code> ("Your session crashed for an unknown reason"). The TPU runtime has much more host RAM, and the same notebook ran there without trouble. Switching to the High-RAM T4 runtime (51 GB) fixed this crash.</li>
+<li><b>T4 native crash during generation.</b> On High-RAM, the first generation succeeded (17.3 s) but the session crashed during the second. The runtime log showed a native stack trace (<code>@ 0x56874f PyObject_GetIter</code> and unknown frames) followed by "kernel restarted". The T4 image shipped older libraries than the TPU image (Keras 3.13.2 and KerasHub 0.26.0, against 3.16.0 and 0.34.0). Pinning both with <code>!pip install -q -U --no-deps keras==3.16.0 keras-hub==0.34.0</code> and restarting removed the crash, and made both devices run identical library versions.</li>
+</ol>
+
+<h2>4. Results</h2>
+<h3>4.1 Part 1: matrix-multiply microbenchmark</h3>
+<div class="fig"><img src="fig/part1.png" style="width:5.6in">
+<p class="cap">Figure 1. Achieved TFLOPS against matrix size (log-log). Solid lines: T4; dashed lines: v5e-1.</p></div>
+<table>
+<tr><th rowspan="2">Device</th><th rowspan="2">Mode</th><th colspan="4">Achieved TFLOPS at n =</th><th rowspan="2">Peak achieved</th><th rowspan="2">% of peak</th></tr>
+<tr><th>1024</th><th>2048</th><th>4096</th><th>8192</th></tr>
+<tr><td class="l">T4</td><td class="l">fp32-highest</td><td>3.79</td><td>4.08</td><td>4.38</td><td>4.06</td><td>4.38</td><td>54% of 8.1</td></tr>
+<tr><td class="l">T4</td><td class="l">fp32-default</td><td>3.73</td><td>3.96</td><td>4.45</td><td>4.09</td><td>4.45</td><td>55% of 8.1</td></tr>
+<tr><td class="l">T4</td><td class="l">bf16</td><td>3.39</td><td>5.64</td><td>4.37</td><td>3.90</td><td>5.64</td><td>9% of 65</td></tr>
+<tr><td class="l">v5e-1</td><td class="l">fp32-highest</td><td>7.88</td><td>20.63</td><td>28.93</td><td>31.04</td><td>31.04</td><td>16% of 197</td></tr>
+<tr><td class="l">v5e-1</td><td class="l">fp32-default</td><td>10.14</td><td>48.77</td><td>144.37</td><td>153.60</td><td>153.60</td><td>78% of 197</td></tr>
+<tr><td class="l">v5e-1</td><td class="l">bf16</td><td>11.32</td><td>47.85</td><td>140.23</td><td>176.52</td><td>176.52</td><td>90% of 197</td></tr>
+</table>
+<p class="cap">Table 2. Matmul throughput (median of 10 timed runs) and the highest fraction of peak reached per device and mode.</p>
+<p>First-call times (trace + compile + one run) were 0.24 to 0.95 s at n = 1024 on the TPU and up to 5.6 s for fp32-highest at n = 4096, against 0.03 to 2.1 s on the T4. Steady-state calls took 0.19 ms (TPU, n = 1024) to 282 ms (T4, n = 8192). An earlier TPU session (the one discarded for Part 2, see Section 3) gave the same throughput within 3% at n = 4096 and 8192, but 68 instead of 49 TFLOPS for fp32-default at n = 2048, so mid-size results on the TPU vary between sessions while the large sizes are stable.</p>
+<p>Numerical error of each mode against a float64 reference (n = 1024):</p>
+<table>
+<tr><th>Device</th><th>Mode</th><th>Max abs. error</th><th>Mean rel. error</th></tr>
+<tr><td class="l">T4</td><td class="l">fp32-highest</td><td>8.95e-05</td><td>3.17e-07</td></tr>
+<tr><td class="l">T4</td><td class="l">fp32-default</td><td>8.95e-05</td><td>3.17e-07</td></tr>
+<tr><td class="l">T4</td><td class="l">bf16</td><td>6.08e-01</td><td>2.84e-03</td></tr>
+<tr><td class="l">v5e-1</td><td class="l">fp32-highest</td><td>2.40e-05</td><td>8.29e-08</td></tr>
+<tr><td class="l">v5e-1</td><td class="l">fp32-default</td><td>4.16e-01</td><td>2.35e-03</td></tr>
+<tr><td class="l">v5e-1</td><td class="l">bf16</td><td>6.08e-01</td><td>2.84e-03</td></tr>
+</table>
+<p class="cap">Table 2b. Error of a 1024 x 1024 product against a float64 NumPy reference (same random inputs on both devices).</p><p></p>
+
+<h3>4.2 Part 2: CNN training</h3>
+<div class="fig"><img src="fig/part2.png" style="width:5.6in">
+<p class="cap">Figure 2. Steady-state training throughput per configuration.</p></div>
+<table>
+<tr><th>Device</th><th>dtype</th><th>Batch</th><th>Compile (s)</th><th>Epoch (s)</th><th>Step (ms)</th><th>Images/s</th><th>Test acc. (5 ep.)</th><th>Accel.-s per epoch</th><th>Est. USD per 1,000 epochs</th></tr>
+<tr><td class="l">T4</td><td class="l">fp32</td><td>128</td><td>3.03</td><td>1.19</td><td>3.05</td><td>41,933</td><td>73.9%</td><td>1.19</td><td>0.039</td></tr>
+<tr><td class="l">T4</td><td class="l">fp32</td><td>512</td><td>2.69</td><td>1.13</td><td>11.65</td><td>43,955</td><td>66.5%</td><td>1.13</td><td>0.037</td></tr>
+<tr><td class="l">T4</td><td class="l">bf16</td><td>128</td><td>1.73</td><td>1.18</td><td>3.03</td><td>42,296</td><td>74.0%</td><td>1.18</td><td>0.039</td></tr>
+<tr><td class="l">T4</td><td class="l">bf16</td><td>512</td><td>2.24</td><td>1.19</td><td>12.32</td><td>41,567</td><td>65.9%</td><td>1.19</td><td>0.039</td></tr>
+<tr><td class="l">v5e-1</td><td class="l">fp32</td><td>128</td><td>2.92</td><td>1.55</td><td>3.97</td><td>32,279</td><td>73.2%</td><td>1.55</td><td>0.0430 x r</td></tr>
+<tr><td class="l">v5e-1</td><td class="l">fp32</td><td>512</td><td>2.18</td><td>0.54</td><td>5.55</td><td>92,304</td><td>66.8%</td><td>0.54</td><td>0.0149 x r</td></tr>
+<tr><td class="l">v5e-1</td><td class="l">bf16</td><td>128</td><td>2.86</td><td>1.55</td><td>3.96</td><td>32,284</td><td>73.9%</td><td>1.55</td><td>0.0430 x r</td></tr>
+<tr><td class="l">v5e-1</td><td class="l">bf16</td><td>512</td><td>3.24</td><td>0.45</td><td>4.65</td><td>110,069</td><td>66.6%</td><td>0.45</td><td>0.0125 x r</td></tr>
+</table>
+<p class="cap">Table 3. CNN results. Cost = epoch seconds / 3600 x (compute units per hour) x USD 0.10 per unit [13]. Colab did not show a rate on this account. The T4 uses 1.19 CU/h, a third-party measurement from March 2026 [14], not a Google figure. No published v5e-1 rate was found, so the TPU cost is given as a function of its rate r in CU/h.</p>
+
+<h3>4.3 Part 3: Gemma 3 1B LoRA fine-tuning</h3>
+<div class="fig"><img src="fig/part3.png" style="width:5.2in">
+<p class="cap">Figure 3. Median step time and full epoch time (1,000 steps, compile included).</p></div>
+<table>
+<tr><th>Device</th><th>Model load (s)</th><th>First step / compile (s)</th><th>Median step (ms)</th><th>Epoch incl. compile (s)</th><th>Steady epoch (s)</th><th>Peak memory (GB)</th><th>Final loss</th><th>Final token acc.</th></tr>
+<tr><td class="l">v5e-1</td><td>56.7</td><td>22.1</td><td>19.0</td><td>41.5</td><td>19.0</td><td>6.42</td><td>0.703</td><td>0.505</td></tr>
+<tr><td class="l">T4</td><td>9.3</td><td>17.6</td><td>338.6</td><td>355.9</td><td>338.6</td><td>6.43</td><td>0.702</td><td>0.505</td></tr>
+</table>
+<p class="cap">Table 4. Part 3 measurements. Model load includes the Kaggle download and depends on the network and caching, so it is not a hardware comparison.</p>
+<p><b>Sample outputs</b> (TPU run; the T4 run produced very similar but not identical text, because small numerical differences between the devices change which tokens the sampler picks).</p>
+<table style="font-size:9pt; width:100%">
+<tr><th style="width:18%">Prompt</th><th style="width:41%">Before fine-tuning</th><th style="width:41%">After fine-tuning</th></tr>
+<tr><td class="l">What should I do on a trip to Europe?</td><td class="l">"Europe offers a huge and diverse range of experiences! ... **1. Popular Destinations (Good for First-Timers):** * **Paris:** ... * **Rome:** ..." (long markdown list, cut off at 256 tokens)</td><td class="l">"Europe is a vast continent with a lot to offer travelers of all types. If you are traveling to Europe for the first time, it is recommended that you visit a few of the most popular cities. Some popular choices include Paris, London, Rome and Barcelona. You may also want to take a trip to the Alps."</td></tr>
+<tr><td class="l">Explain photosynthesis so a child could understand.</td><td class="l">"Okay, imagine you're a plant! Plants are like little food factories. ..." followed by "**Explanation of why this is a good response for a child:**" (cut off)</td><td class="l">"Photosynthesis is a process that plants use to make their own food, and they use sunlight, water, and carbon dioxide, to make their sugar food. ... The plant takes in carbon dioxide from the air and water from the soil to make food and oxygen for us to breathe."</td></tr>
+<tr><td class="l">What is the difference between a CPU and a GPU?</td><td class="l">"A CPU (Central Processing Unit) and a GPU (Graphics Processing Unit) are both processors, but ... Here's a breakdown of the key differences: * **CPU** ..." (cut off)</td><td class="l">"A CPU is a processor that is used to run software and perform a variety of tasks. The GPU is a processor that is used to run graphics, video, and other visual tasks. ..."</td></tr>
+</table>
+<p class="cap">Table 5. Generated responses before and after one epoch of LoRA tuning on Dolly.</p>
+<p>After one epoch on Dolly, the model drops its chat-style markdown and meta-commentary and answers in a few plain sentences, which is the style of the Dolly responses it was tuned on. The final loss and token accuracy are the same on both devices to three digits, so the T4 and the TPU trained the same model and only the speed differs.</p>
+
+<h2>5. Analysis</h2>
+<h3>Part 1</h3>
+<p><span class="q">Q1. How large must n be to reach steady state, and why are small matmuls inefficient?</span> The T4 is flat from the start: it is already at about 3.8 TFLOPS (47% of its fp32 peak) at n = 1024 and levels off at 4.1 to 4.5 TFLOPS from n = 2048. The TPU needs much larger matrices: bf16 goes from 11.3 TFLOPS at n = 1024 to 48 at 2048, 140 at 4096 and 177 at 8192, so it only approaches peak at n = 4096 to 8192. A small matmul does little work per call (2 GFLOP at n = 1024) but still pays a fixed cost per call (launch and dispatch, filling and draining the systolic arrays, moving tiles in and out of HBM). At n = 1024 the TPU call takes 0.19 ms, so the fixed cost is a large share. In roofline terms, an n x n bf16 matmul has an arithmetic intensity of about 2n<sup>3</sup> / (3 x 2n<sup>2</sup>) = n/3 FLOP per byte: 341 at n = 1024, which is only just above the v5e ridge point of 197 TFLOPS / 819 GB/s = 240 FLOP per byte. The T4's fp32 ridge point is much lower, about 8.1 TFLOPS / 320 GB/s = 25 FLOP per byte, so even n = 1024 is well into its compute-bound region. That's why the slower device saturates earlier.</p>
+<p><span class="q">Q2. first_call_s vs median_s.</span> The first call includes tracing the Python function, compiling it with XLA for that exact shape and precision, transferring the executable, and running it once. On the TPU it was 0.24 to 5.6 s, against a steady-state run of 0.19 to 35 ms, so the first call is 10<sup>2</sup> to 10<sup>4</sup> times slower and must never be counted as throughput. fp32-highest compiles slowest on the TPU (3.7 to 5.6 s at n = 2048 and above), consistent with XLA emitting a multi-pass decomposition for it. The T4 compiles faster (0.03 to 0.3 s for n up to 4096). Its 2 s first call at n = 8192 includes running the 0.27 s matmul itself plus XLA's GPU autotuning for that shape.</p>
+<p><span class="q">Q3. Why fp32-default is about as fast as bf16 on the TPU while fp32-highest is slower.</span> The MXU multiplies bf16 operands. With DEFAULT precision, XLA rounds fp32 inputs to bf16 and does a single MXU pass, which is the same work as the bf16 mode (154 vs 177 TFLOPS at n = 8192; the gap is the extra cost of reading 4-byte instead of 2-byte inputs). HIGHEST asks for near-fp32 accuracy, which XLA gets by splitting each fp32 value into several bf16 pieces and doing several MXU passes. Measured, fp32-highest is 31 TFLOPS, 5.7 times slower than bf16, which fits a six-pass scheme. On the T4 the picture is different: Turing has no TF32, so fp32-default and fp32-highest are the same fp32 CUDA-core computation (4.1 TFLOPS both), and bf16 is no faster, because without native bf16 support the multiply cannot use the tensor cores. The error check confirms this directly (Table 2b). On the TPU, fp32-default has a mean relative error of 2.4e-3, close to bf16's 2.8e-3 and about 28,000 times larger than fp32-highest's 8.3e-8. So the default mode really is a single bf16 pass: the inputs are rounded to bf16 (8 bits of mantissa), and fp32-default is only slightly more accurate than bf16 because its result is kept in fp32 rather than rounded back to bf16. fp32-highest is as accurate as true fp32, which shows the multi-pass scheme recovers full precision at about 5.7 times the cost. On the T4, fp32-default and fp32-highest give bit-identical errors (3.2e-7), which confirms that the T4 has no reduced-precision fp32 mode, and bf16 has the same 2.8e-3 error as on the TPU, since the error comes from rounding the inputs, not from the hardware. The practical lesson is that on a TPU, "fp32" code is not fp32 unless precision=HIGHEST is requested, while the same code on a T4 is.</p>
+<p><span class="q">Q4. Fraction of peak and the roofline.</span> The TPU reached 90% of its 197 TFLOPS bf16 peak at n = 8192, and the T4 reached 55% of its 8.1 TFLOPS fp32 peak (but only 9% of the 65 TFLOPS figure in bf16, because that figure assumes fp16 tensor cores). Wang et al. [4] use the roofline to show that a workload only reaches peak once its arithmetic intensity is to the right of the ridge point, and that the TPU's ridge point is high because its compute is so large relative to its memory bandwidth. Our sweep reproduces this: the TPU's TFLOPS climb with n until intensity is comfortably past 240 FLOP per byte, while the T4, whose ridge point is about 10 times lower, is compute-bound at every size. Large dense matmuls are the TPU's best case, so 90% is close to the ceiling for this chip.</p>
+
+<h3>Part 2</h3>
+<p><span class="q">Q1. Ranking by images/s and by cost.</span> By images/s it depends on the batch size. At batch 512 the TPU is fastest (110k bf16 and 92k fp32 vs 42 to 44k on the T4, a 2.1 to 2.6x lead). At batch 128 the T4 is faster (42k vs 32k, so the TPU is 0.77x). Colab did not show the compute-unit rate for this account, so the cost ranking can only be given as a break-even: per epoch, the TPU is cheaper at batch 512 (bf16) as long as its hourly rate is less than 1.19 / 0.45 = 2.6 times the T4's rate, but at batch 128 it is cheaper only if its rate is below 1.18 / 1.55 = 0.76 times the T4's. With the T4 at about 1.19 CU/h [14], the break-even TPU rate is about 3.1 CU/h at batch 512 (bf16) and about 0.9 CU/h at batch 128. So at batch 128 the T4 is almost certainly both faster and cheaper, and at batch 512 the TPU wins on cost only if Colab charges it less than about 2.6 times the T4. Both devices are listed as free-tier accelerators, so for a free user the ranking by time is also the ranking by cost. The two rankings agree only if the TPU's hourly rate is not much higher than the T4's.</p>
+<p><span class="q">Q2. Effect of batch size, and why the TPU responds more strongly.</span> Going from batch 128 to 512 raised TPU throughput 2.9x (fp32) and 3.4x (bf16), but changed the T4 by only +5% (fp32) and -2% (bf16). The step times show why. On the TPU, a step at batch 128 takes 3.97 ms and at batch 512 only 4.65 to 5.55 ms, so the step time is mostly fixed overhead (launching the step, small layers that leave the 128 x 128 MXUs mostly empty), and four times the data costs barely more time. On the T4 the step time grows almost in proportion to the batch (3.05 to 11.65 ms), because at batch 128 the GPU is already busy: its throughput is set by its arithmetic rate, not by per-step overhead. This matches Wang et al.'s observation that the TPU needs large batches to be well utilized and that GPUs handle small batches better [4].</p>
+<p><span class="q">Q3. Does bf16 change accuracy, and speed on the T4?</span> Accuracy after 5 epochs is the same within noise: 73.9 vs 74.0% (T4, batch 128), 73.2 vs 73.9% (TPU, batch 128), and 65.9 to 66.8% for all batch-512 runs. bf16 keeps fp32's 8-bit exponent, and the master weights stay in fp32, so training is stable. The lower accuracy at batch 512 is caused by the batch size, not the precision: 5 epochs at batch 512 is only 485 Adam updates, against 1,950 at batch 128, at the same learning rate. On the T4, bf16 gives no speedup at all (42.3k vs 41.9k images/s at batch 128, and slightly slower at 512), because the T4 has no bf16 hardware path, which is the expected result noted in the handout.</p>
+<p><span class="q">Q4. Does the CNN reach more or less of peak than the matmul?</span> Much less on the TPU. The CNN does about 65 MFLOP per image per training step (21.7 MFLOP forward, times 3 for forward plus backward), so 110k images/s is about 7.2 TFLOPS, only 3.6% of the 197 peak, against 90% for the large matmul. The limits are small layers (3, 32 and 64 input channels cannot fill a 128 x 128 MXU), the low-intensity operations between them (ReLU, max-pool, the optimizer update), and the fixed per-step overhead shown in Q2. The T4 does relatively better, at about 2.7 to 2.9 TFLOPS, or 34 to 35% of its fp32 peak, because its CUDA cores do not need large tiles to be busy. This is the same pattern Wang et al. report: the TPU's advantage depends on the model being large enough to keep the MXU full, and it grows with larger CNNs [4].</p>
+<p><b>On keeping the data on the accelerator.</b> Placing the dataset in device memory and gathering batches inside the jitted step removes the host from the measurement: no JPEG decoding, no data augmentation, no host-to-device copies, and no Python data loader. That makes the comparison about the chips, which is what the experiment is for. But it leaves out what usually limits real training on Colab. A real input pipeline runs on Colab's small host CPU, and at 110k images/s it would almost certainly become the bottleneck, so the TPU's lead at batch 512 would shrink or disappear. The numbers here are therefore an upper bound on accelerator throughput, not an end-to-end training speed.</p>
+
+<h3>Part 3</h3>
+<p><span class="q">Is the speed gap similar to the CNN?</span> No. It is much larger. In steady state the TPU takes 19.0 ms per step against 338.6 ms on the T4, a 17.8x speedup (8.6x if the 22 s TPU compile is counted against the 1-epoch run). For the CNN, the TPU was between 0.77x and 2.6x of the T4. The reasons are the ones Parts 1 and 2 already point to:</p>
+<ul>
+<li>The transformer is matmul-dominated with large dimensions (hidden size 1152, a 262,144-word vocabulary projection, 256 tokens per step). This is the Part 1 regime where the TPU reaches 78 to 90% of peak, not the small-layer regime of the CNN. At roughly 4 x 1.0 B parameters x 256 tokens = 1.0 TFLOP per step (forward, plus backward through the frozen weights for the LoRA gradients), the TPU sustains about 54 TFLOPS (27% of peak) and the T4 about 3.0 TFLOPS (37% of its fp32 peak). This is an estimate, but it shows the TPU's usage went from 3.6% of peak on the CNN to about 27% here.</li>
+<li>The model weights are fp32 (3.72 GB for 1.0 B parameters). On the TPU, fp32 matmuls at default precision run as single bf16 passes on the MXU (Part 1, Q3), so they get bf16 speed. On the T4 they run on the fp32 CUDA cores at a peak of 8.1 TFLOPS. The ratio of the two peaks is 197 / 8.1 = 24x, which is close to the 17.8x measured.</li>
+</ul>
+<p>Peak memory was the same on both devices (6.4 GB), since it is set by the model (3.7 GB of fp32 weights plus activations for 256 tokens, and the small LoRA optimizer state), not by the hardware. The Colab panel showed 13.3 of 15 GB of GPU RAM in use on the T4 because JAX pre-allocates a fixed fraction of GPU memory at start-up; the 6.4 GB figure is what was actually used.</p>
+
+<h3>Connection to Wang, Wei and Brooks (2019)</h3>
+<p>The paper's method of sweeping parameters instead of timing a single model is what made our results explainable. A single point (CNN, batch 128) would have said "the T4 is faster than the TPU", and a single other point (Gemma) would have said "the TPU is 18x faster". Sweeping n in Part 1 and the batch size in Part 2 showed that the difference is how full the matrix units are, which is the paper's roofline argument.</p>
+<p><b>A conclusion that still holds.</b> The TPU is built for large, regular, matmul-heavy work, and its advantage grows with model and batch size; GPUs are more forgiving of small batches and small layers [4]. We saw exactly this: the T4 beat the TPU on the small CNN at batch 128, the TPU won at batch 512, and it won by 17.8x on the 1B-parameter transformer.</p>
+<p><b>A place where newer hardware changes the picture.</b> In 2019 both platforms had fast reduced-precision paths (the V100's fp16 tensor cores and the TPU's bf16 MXU). Today the main difference is which formats the hardware supports natively. bf16 has become the standard training format, the TPU runs it natively, and even fp32 code silently runs at bf16 speed on it by default. Colab's free T4 is a Turing GPU from 2018 with no bf16 and no TF32, so bf16 code gains nothing on it (Part 2, Q3) and fp32 code runs on its slow CUDA cores (Part 3). Newer GPUs such as the A100, H100 and L4 add native bf16 and TF32, which would close much of the gap measured here. The workload has also changed: the paper's benchmark suite was FC, CNN and RNN models, while the transformer used here is the workload where the TPU's lead was by far the largest. Finally, Colab's TPU is now a single v5e chip rather than a multi-core v2/v3 board, so the multi-core and multi-chip scaling questions that the paper studied do not come up in this setting.</p>
+
+<h2>Files submitted</h2>
+<p><code>merged_results_matmul.csv</code> (both devices, with % of peak recomputed against the datasheet values above), <code>merged_results_cnn.csv</code>, <code>merged_gemma_lora_results.csv</code>, the two <code>gemma_samples_*.txt</code> files, and the two notebooks used, so every run can be reproduced (<code>colab_gpu_tpu_benchmark_fixed.ipynb</code>, <code>gemma_lora_tpu_vs_t4.ipynb</code>).</p>
+
+<h2>References</h2>
+<p style="font-size:9.8pt">
+[3] Google Colab. TPUs in Colab. https://colab.research.google.com/notebooks/tpu.ipynb<br>
+[4] Y. E. Wang, G.-Y. Wei, D. Brooks. Benchmarking TPU, GPU, and CPU Platforms for Deep Learning. arXiv:1907.10701, 2019.<br>
+[6] JAX documentation. Quickstart. https://docs.jax.dev/en/latest/quickstart.html<br>
+[7] Flax documentation. Flax NNX. https://flax.readthedocs.io/<br>
+[8] Google AI for Developers. Fine-tune Gemma in Keras using LoRA. https://ai.google.dev/gemma/docs/core/lora_tuning<br>
+[11] NVIDIA. T4 Tensor Core GPU datasheet. https://www.nvidia.com/en-us/data-center/tesla-t4/<br>
+[12] Google Cloud. TPU v5e. https://cloud.google.com/tpu/docs/v5e<br>
+[13] Colab Pro signup page, USD 9.99 per 100 compute units (about USD 0.10 per unit).<br>
+[14] C. McCormick. Colab GPUs Features &amp; Pricing (third-party blog, T4 rate checked 2026-03-10). https://mccormickml.com/2024/04/23/colab-gpus-features-and-pricing/<br>
+Reference numbers [3]-[8] follow the assignment handout.</p>
+</body></html>

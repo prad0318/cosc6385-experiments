@@ -1,0 +1,3 @@
+run_id,platform,device_kind,n_devices,jax,keras,keras_hub,python,colab_runtime,preset,lora_rank,seq_len,epochs,batch,n_examples,load_s,epoch_s,first_step_s,step_ms,steady_epoch_s,peak_mem_gb,final_loss,final_acc
+TPU_v5_lite_20261205_235824,tpu,TPU v5 lite,1,0.11.2,3.16.0,0.34.0,3.13.18,release-colab-external-images_20261203-060057_RC00,gemma3_instruct_1b,4,256,1,1,1000,56.7,41.5,22.09,19.02,19.0,6.419838464,0.7031844854354858,0.5050590634346008
+Tesla_T4_20261206_002033,gpu,Tesla T4,1,0.11.1,3.16.0,0.34.0,3.13.16,release-colab-external-images_20261203-060057_RC00,gemma3_instruct_1b,4,256,1,1,1000,9.3,355.9,17.6,338.56,338.6,6.425614592,0.7017472386360168,0.5051262378692627
